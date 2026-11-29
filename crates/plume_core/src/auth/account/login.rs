@@ -103,13 +103,37 @@ impl Account {
                     }
                 }
                 LoginState::NeedsSMS2FA => {
-                    if trusted_phone_numbers.is_empty() {
-                        if let Ok(extras) = _self.get_auth_extras().await {
-                            trusted_phone_numbers = extras.trusted_phone_numbers;
+                    // Ask Apple for the trusted numbers first. When it answers
+                    // 201 it has already texted a code, and requesting a second
+                    // one is refused with 403 ("Failed to send SMS 2FA").
+                    let extras = _self.get_auth_extras().await;
+                    let already_sent = match extras {
+                        Ok(extras) => {
+                            if trusted_phone_numbers.is_empty() {
+                                trusted_phone_numbers = extras.trusted_phone_numbers;
+                            }
+                            extras.new_state
                         }
-                    }
-                    let id = trusted_phone_numbers.first().map(|p| p.id).unwrap_or(1);
-                    response = _self.send_sms_2fa_to_devices(id).await?;
+                        Err(e) => {
+                            log::warn!("Could not get 2FA options: {e}");
+                            None
+                        }
+                    };
+                    response = match already_sent {
+                        Some(state) => state,
+                        None => {
+                            let id = trusted_phone_numbers.first().map(|p| p.id).unwrap_or(1);
+                            match _self.send_sms_2fa_to_devices(id).await {
+                                Ok(state) => state,
+                                // If Apple refuses the text, a code pushed to a
+                                // trusted Apple device still completes sign-in.
+                                Err(sms_err) => {
+                                    log::warn!("SMS 2FA failed ({sms_err}), trying trusted devices");
+                                    _self.send_2fa_to_devices().await.map_err(|_| sms_err)?
+                                }
+                            }
+                        }
+                    };
                 }
                 LoginState::NeedsSMS2FAVerification(body) => {
                     let request = TwoFactorRequest {

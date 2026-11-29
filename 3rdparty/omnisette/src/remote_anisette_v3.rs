@@ -458,6 +458,22 @@ impl AnisetteClient {
     }
 }
 
+/// `state.plist` for the default server, `state-<host>.plist` for any other.
+pub fn state_file_name(server_url: &str) -> String {
+    let normalized = server_url.trim().trim_end_matches('/');
+    if normalized == crate::DEFAULT_ANISETTE_URL_V3 {
+        return "state.plist".to_string();
+    }
+    let host: String = normalized
+        .split("://")
+        .last()
+        .unwrap_or(normalized)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    format!("state-{host}.plist")
+}
+
 pub struct RemoteAnisetteProviderV3 {
     client_url: String,
     client: Option<AnisetteClient>,
@@ -495,7 +511,10 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
 
         fs::create_dir_all(&self.configuration_path)?;
 
-        let config_path = self.configuration_path.join("state.plist");
+        // The provisioned identity belongs to the server that provisioned it,
+        // so a non-default server gets its own state file instead of reusing
+        // (and breaking) the default one.
+        let config_path = self.configuration_path.join(state_file_name(&self.client_url));
         if self.state.is_none() {
             self.state = Some(if let Ok(text) = plist::from_file(&config_path) {
                 text

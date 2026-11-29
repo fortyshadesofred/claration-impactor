@@ -17,13 +17,8 @@ impl Account {
             .send()
             .await?;
 
-        let status_code = res.status();
-
-        if !status_code.is_success() {
-            return Err(Error::AuthSrpWithMessage(
-                status_code.as_u16() as i64,
-                "Failed to send 2FA to devices".to_string(),
-            ));
+        if !res.status().is_success() {
+            return Err(failed_request(res, "Failed to send 2FA to devices").await);
         }
 
         return Ok(LoginState::Needs2FAVerification);
@@ -46,13 +41,8 @@ impl Account {
             .send()
             .await?;
 
-        let status_code = res.status();
-
-        if !status_code.is_success() {
-            return Err(Error::AuthSrpWithMessage(
-                status_code.as_u16() as i64,
-                "Failed to send SMS 2FA to devices".to_string(),
-            ));
+        if !res.status().is_success() {
+            return Err(failed_request(res, "Failed to send SMS 2FA code").await);
         }
 
         return Ok(LoginState::NeedsSMS2FAVerification(body));
@@ -69,15 +59,20 @@ impl Account {
             .send()
             .await?;
         let status = req.status().as_u16();
+        if !req.status().is_success() {
+            return Err(failed_request(req, "Failed to get 2FA options").await);
+        }
         let mut new_state = req.json::<AuthenticationExtras>().await?;
+        // 201 means Apple has already sent a code by SMS to the first trusted
+        // number, so the caller must ask for it instead of requesting another.
         if status == 201 {
-            new_state.new_state = Some(LoginState::NeedsSMS2FAVerification(VerifyBody {
-                phone_number: PhoneNumber {
-                    id: new_state.trusted_phone_numbers.first().unwrap().id,
-                },
-                mode: "sms".to_string(),
-                security_code: None,
-            }));
+            if let Some(phone) = new_state.trusted_phone_numbers.first() {
+                new_state.new_state = Some(LoginState::NeedsSMS2FAVerification(VerifyBody {
+                    phone_number: PhoneNumber { id: phone.id },
+                    mode: "sms".to_string(),
+                    security_code: None,
+                }));
+            }
         }
 
         Ok(new_state)
@@ -163,5 +158,29 @@ impl Account {
         }
 
         headers
+    }
+}
+
+/// Builds an error for a failed GSA request that includes Apple's own message
+/// (from `service_errors`), so a 403 says why instead of only "failed".
+async fn failed_request(res: reqwest::Response, what: &str) -> Error {
+    let status = res.status().as_u16() as i64;
+    let body = res.text().await.unwrap_or_default();
+    log::debug!("{what}: HTTP {status}: {body}");
+
+    let apple_message = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|json| {
+            json.get("service_errors")?
+                .as_array()?
+                .iter()
+                .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+                .map(str::to_owned)
+                .reduce(|a, b| format!("{a} {b}"))
+        });
+
+    match apple_message {
+        Some(message) => Error::AuthSrpWithMessage(status, format!("{what}: {message}")),
+        None => Error::AuthSrpWithMessage(status, what.to_string()),
     }
 }
