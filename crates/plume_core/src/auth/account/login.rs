@@ -71,9 +71,20 @@ impl Account {
         // device handled the push. Fetched lazily the first time 2FA is needed.
         let mut trusted_phone_numbers: Vec<TrustedPhoneNumber> = Vec::new();
 
+        let mut security_key_tried = false;
+
         loop {
             match response {
                 LoginState::NeedsDevice2FA => {
+                    if !security_key_tried {
+                        security_key_tried = true;
+                        if let Some(state) =
+                            _self.try_security_key(&tfa_closure, &trusted_phone_numbers).await?
+                        {
+                            response = state;
+                            continue;
+                        }
+                    }
                     response = _self.send_2fa_to_devices().await?;
                     if trusted_phone_numbers.is_empty() {
                         if let Ok(extras) = _self.get_auth_extras().await {
@@ -100,6 +111,14 @@ impl Account {
                         TwoFactorAction::SendSms(id) => {
                             response = _self.send_sms_2fa_to_devices(id).await?
                         }
+                    }
+                }
+                LoginState::NeedsSMS2FA if !security_key_tried => {
+                    // Accounts with security keys get 403 on every code
+                    // request, so check for a key challenge first.
+                    security_key_tried = true;
+                    if let Some(state) = _self.try_security_key(&tfa_closure, &trusted_phone_numbers).await? {
+                        response = state;
                     }
                 }
                 LoginState::NeedsSMS2FA => {
@@ -321,5 +340,39 @@ impl Account {
             *locked = locked.refresh().await.unwrap();
         }
         locked.clone()
+    }
+}
+
+impl Account {
+    /// If Apple wants a security key for this sign-in, tells the caller (so it
+    /// can show "touch your key"), signs the challenge with the USB key and
+    /// sends it. Returns the next state (sign in again) or `None` when the
+    /// account does not use security keys.
+    async fn try_security_key<G: Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>>(
+        &self,
+        tfa_closure: &G,
+        trusted_phone_numbers: &[TrustedPhoneNumber],
+    ) -> Result<Option<LoginState>, Error> {
+        let challenge = match self.security_key_challenge().await {
+            Ok(Some(c)) => c,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                log::warn!("Could not check for a security key: {e}");
+                return Ok(None);
+            }
+        };
+        let _ = tfa_closure(TwoFactorRequest {
+            method: TwoFactorMethod::SecurityKey,
+            trusted_phone_numbers: trusted_phone_numbers.to_vec(),
+        });
+        let c = challenge.clone();
+        let assertion = tokio::task::spawn_blocking(move || {
+            crate::auth::account::security_key::sign_with_usb_key(&c)
+        })
+        .await
+        .map_err(|e| Error::AuthSrpWithMessage(0, format!("Security key task failed: {e}")))??;
+        self.submit_security_key(&challenge, &assertion).await?;
+        log::info!("Security key accepted, finishing sign-in");
+        Ok(Some(LoginState::NeedsLogin))
     }
 }

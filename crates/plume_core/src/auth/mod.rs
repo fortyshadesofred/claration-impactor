@@ -154,6 +154,10 @@ pub enum TwoFactorMethod {
     Device,
     /// Code sent over SMS to a trusted phone number
     Sms,
+    /// The account uses physical security keys: the user must plug in and
+    /// touch one. This request is only a notice; the callback should return
+    /// immediately (any action is ignored) and the key is read right after.
+    SecurityKey,
 }
 
 /// Context passed to the 2FA callback so the caller can render the right prompt

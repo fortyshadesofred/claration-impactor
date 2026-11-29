@@ -1,6 +1,7 @@
 mod login;
 mod token;
 mod two_factor_auth;
+pub mod security_key;
 
 use aes::cipher::BlockModeDecrypt;
 use cbc::cipher::{KeyIvInit, block_padding::Pkcs7};

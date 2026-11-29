@@ -158,6 +158,11 @@ async fn login(args: LoginArgs) -> Result<()> {
     > {
         use plume_core::auth::{TwoFactorAction, TwoFactorMethod};
 
+        if req.method == TwoFactorMethod::SecurityKey {
+            log::info!("This Apple ID uses security keys. Plug in one of your keys and touch it.");
+            return std::result::Result::Ok(TwoFactorAction::SubmitCode(String::new()));
+        }
+
         let can_use_sms = !req.trusted_phone_numbers.is_empty();
         match req.method {
             TwoFactorMethod::Sms => log::info!("Enter the code sent via SMS: "),
@@ -165,6 +170,7 @@ async fn login(args: LoginArgs) -> Result<()> {
                 log::info!("Enter the code sent to your device, or type 'sms' to receive it by text message: ")
             }
             TwoFactorMethod::Device => log::info!("Enter 2FA code: "),
+            TwoFactorMethod::SecurityKey => unreachable!(),
         }
 
         let mut input = String::new();

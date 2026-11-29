@@ -27,6 +27,8 @@ pub enum Message {
     },
     UseTouchId,
     TouchIdResult(Result<String, String>),
+    /// Apple wants a physical security key for this sign-in.
+    SecurityKeyPrompt,
 }
 
 pub struct LoginWindow {
@@ -45,6 +47,8 @@ pub struct LoginWindow {
     has_saved_password: bool,
     /// Password of the sign-in in progress, saved to Keychain once it succeeds.
     pending_password: Option<String>,
+    /// Waiting for the user to touch their security key.
+    awaiting_security_key: bool,
 }
 
 impl LoginWindow {
@@ -79,6 +83,7 @@ impl LoginWindow {
                 two_factor_tx: None,
                 has_saved_password,
                 pending_password: None,
+                awaiting_security_key: false,
             },
             task.discard(),
         )
@@ -187,8 +192,14 @@ impl LoginWindow {
                     Task::none()
                 }
             }
+            Message::SecurityKeyPrompt => {
+                self.awaiting_security_key = true;
+                self.login_error = None;
+                Task::none()
+            }
             Message::LoginFailed(error) => {
                 self.is_logging_in = false;
+                self.awaiting_security_key = false;
                 self.pending_password = None;
                 if self.show_two_factor {
                     self.two_factor_error = Some(error);
@@ -277,6 +288,13 @@ impl LoginWindow {
             content = content.push(text(error).style(|_theme| text::Style {
                 color: Some(iced::Color::from_rgb(1.0, 0.3, 0.3)),
             }));
+        }
+
+        if self.awaiting_security_key && self.is_logging_in {
+            content = content.push(
+                text("Your Apple ID uses security keys. Plug in one of your keys and touch it to finish signing in.")
+                    .size(14),
+            );
         }
 
         let touch_id_button = if self.has_saved_password && cfg!(target_os = "macos") {
@@ -425,6 +443,11 @@ impl LoginWindow {
                                 .iter()
                                 .map(|p| (p.id, p.last_two_digits.clone()))
                                 .collect();
+                            if request.method == TwoFactorMethod::SecurityKey {
+                                // Only a notice: the key is read right after this returns.
+                                let _ = bridge_tx.send(Message::SecurityKeyPrompt);
+                                return Ok(TwoFactorAction::SubmitCode(String::new()));
+                            }
                             let sms = request.method == TwoFactorMethod::Sms;
                             let _ = bridge_tx.send(Message::RequestTwoFactor { sms, phones });
 
