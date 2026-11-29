@@ -516,6 +516,7 @@ impl Impactor {
                                 let mut emails: Vec<_> = store.accounts().keys().cloned().collect();
                                 emails.sort();
                                 if let Some(email) = emails.get(index) {
+                                    crate::credentials::delete(email);
                                     let _ = store.accounts_remove_sync(email);
                                 }
                             }

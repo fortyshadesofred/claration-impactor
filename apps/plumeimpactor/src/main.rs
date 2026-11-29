@@ -9,6 +9,7 @@ use single_instance::SingleInstance;
 
 mod appearance;
 mod certificate_reset;
+mod credentials;
 mod defaults;
 mod macos_app;
 mod refresh;
