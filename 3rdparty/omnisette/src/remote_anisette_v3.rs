@@ -191,9 +191,8 @@ impl AnisetteClient {
         let client_info = http_client
             .get(path)
             .send()
-            .await?
-            .json::<AnisetteClientInfo>()
             .await?;
+        let client_info: AnisetteClientInfo = decode_json(client_info, "client_info").await?;
         let mut client_info = client_info;
         if let Some(override_info) = client_info_override() {
             debug!("Using client info override: {override_info}");
@@ -260,9 +259,8 @@ impl AnisetteClient {
             .post(path)
             .json(&body)
             .send()
-            .await?
-            .json::<AnisetteHeaders>()
             .await?;
+        let headers: AnisetteHeaders = decode_json(headers, "get_headers").await?;
         match headers {
             AnisetteHeaders::GetHeadersError { message } => {
                 if message.contains("-45061") {
@@ -477,6 +475,24 @@ impl AnisetteClient {
 
         Ok(())
     }
+}
+
+/// Reads a JSON reply from the Anisette server. When it does not parse, the
+/// error names the endpoint, the HTTP status and the start of the raw reply,
+/// instead of reqwest's bare "error decoding response body".
+async fn decode_json<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    endpoint: &str,
+) -> Result<T, AnisetteError> {
+    let status = response.status();
+    let url = response.url().to_string();
+    let body = response.text().await?;
+    serde_json::from_str(&body).map_err(|e| {
+        let snippet: String = body.chars().take(500).collect();
+        AnisetteError::Anyhow(anyhow::anyhow!(
+            "Anisette server {endpoint} reply could not be read ({e}). URL: {url}, HTTP {status}, reply: {snippet}"
+        ))
+    })
 }
 
 /// Environment variable that replaces the client info the Anisette server
