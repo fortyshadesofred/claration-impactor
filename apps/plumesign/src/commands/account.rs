@@ -135,7 +135,18 @@ pub async fn get_authenticated_account() -> Result<DeveloperSession> {
         gsa_account.xcode_gs_token().clone(),
         anisette_config,
     )
-    .await?;
+    .await
+    .map_err(|e| {
+        if e.is_session_expired() {
+            anyhow::anyhow!(
+                "The saved session for {} is no longer accepted by Apple ({e}). \
+                 Sign in again with 'plumesign account login'.",
+                gsa_account.email()
+            )
+        } else {
+            e.into()
+        }
+    })?;
 
     Ok(session)
 }

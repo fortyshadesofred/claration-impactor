@@ -52,20 +52,16 @@ impl AnisetteData {
         let old_client_info = headers.remove("X-Mme-Client-Info");
 
         if client_info {
-            let client_info = match old_client_info {
-                Some(v) => {
-                    let temp = v.as_str();
-
-                    temp.replace(
-                        temp.split('<').nth(3).unwrap().split('>').nth(0).unwrap(),
-                        "com.apple.AuthKit/1 (com.apple.akd/1.0)",
-                    )
-                }
-                None => {
-                    return headers;
-                }
-            };
-            headers.insert("X-Mme-Client-Info".to_owned(), client_info.to_owned());
+            // Providers without a client info header (the local ADI provider
+            // since #303) must still get the app info headers below, or the
+            // developer services reject the request.
+            if let Some(v) = old_client_info {
+                let client_info = match v.split('<').nth(3).and_then(|s| s.split('>').next()) {
+                    Some(part) => v.replace(part, "com.apple.AuthKit/1 (com.apple.akd/1.0)"),
+                    None => v,
+                };
+                headers.insert("X-Mme-Client-Info".to_owned(), client_info);
+            }
         }
 
         if app_info {
