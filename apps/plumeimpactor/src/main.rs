@@ -9,6 +9,7 @@ use single_instance::SingleInstance;
 
 mod appearance;
 mod certificate_reset;
+mod credentials;
 mod defaults;
 mod macos_app;
 mod refresh;
@@ -20,6 +21,23 @@ mod tray;
 
 pub const APP_NAME: &str = "Impactor";
 pub const APP_NAME_VERSIONED: &str = concat!("Impactor", " - Version ", env!("CARGO_PKG_VERSION"));
+
+/// Turns a developer services error into a message for the user. A rejected
+/// session token (error 1100) gets instructions instead of the raw API error,
+/// because retrying never helps: the account has to sign in again.
+pub(crate) fn session_error_message(e: plume_core::Error) -> String {
+    if e.is_session_expired() {
+        format!(
+            "Your saved Apple ID sign-in is no longer accepted by Apple. \
+             This happens when the session expires or after the Anisette data \
+             changes (for example after updating Impactor or using \
+             \"Reset Anisette Data\"). Open Settings, remove this account, sign \
+             in again, then retry.\n\n({e})"
+        )
+    } else {
+        e.to_string()
+    }
+}
 
 fn main() -> iced::Result {
     env_logger::init();

@@ -55,6 +55,11 @@ reqwest = { version = "0.13", features = [
     "system-proxy",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+ctap-hid-fido2 = { version = "3.6", optional = true }
+
 [features]
 default = []
 tweaks = []
+# Sign in to Apple IDs protected by physical security keys (USB, macOS).
+security-key = ["dep:ctap-hid-fido2"]

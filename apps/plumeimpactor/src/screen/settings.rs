@@ -93,8 +93,19 @@ impl SettingsScreen {
             Message::SelectTeam(_, _) => Task::none(),
             Message::SelectLocale(_) => Task::none(),
             Message::ResetAnisetteData => {
-                let path = crate::defaults::get_data_path().join("state.plist");
-                let _ = std::fs::remove_file(path);
+                // Remove the default state.plist and any per-server
+                // state-<host>.plist (see PLUME_ANISETTE_URL).
+                if let Ok(entries) = std::fs::read_dir(crate::defaults::get_data_path()) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name == "state.plist"
+                            || (name.starts_with("state-") && name.ends_with(".plist"))
+                        {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
                 Task::none()
             }
             _ => Task::none(),

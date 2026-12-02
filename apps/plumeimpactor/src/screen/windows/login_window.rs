@@ -25,6 +25,10 @@ pub enum Message {
         sms: bool,
         phones: Vec<(u32, String)>,
     },
+    UseTouchId,
+    TouchIdResult(Result<String, String>),
+    /// Apple wants a physical security key for this sign-in.
+    SecurityKeyPrompt,
 }
 
 pub struct LoginWindow {
@@ -39,6 +43,12 @@ pub struct LoginWindow {
     two_factor_is_sms: bool,
     trusted_phones: Vec<(u32, String)>,
     two_factor_tx: Option<std_mpsc::Sender<Result<TwoFactorAction, String>>>,
+    /// A password for this email is saved in Keychain (Touch ID sign-in).
+    has_saved_password: bool,
+    /// Password of the sign-in in progress, saved to Keychain once it succeeds.
+    pending_password: Option<String>,
+    /// Waiting for the user to touch their security key.
+    awaiting_security_key: bool,
 }
 
 impl LoginWindow {
@@ -51,10 +61,17 @@ impl LoginWindow {
             ..Default::default()
         });
 
+        // Prefill the Apple ID that has a saved password, if there is one.
+        let email = crate::credentials::saved_emails()
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let has_saved_password = !email.is_empty();
+
         (
             Self {
                 window_id: Some(id),
-                email: String::new(),
+                email,
                 password: String::new(),
                 two_factor_code: String::new(),
                 login_error: None,
@@ -64,6 +81,9 @@ impl LoginWindow {
                 two_factor_is_sms: false,
                 trusted_phones: Vec::new(),
                 two_factor_tx: None,
+                has_saved_password,
+                pending_password: None,
+                awaiting_security_key: false,
             },
             task.discard(),
         )
@@ -76,7 +96,35 @@ impl LoginWindow {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::EmailChanged(email) => {
+                self.has_saved_password = crate::credentials::has_saved(&email);
                 self.email = email;
+                Task::none()
+            }
+            Message::UseTouchId => {
+                if self.is_logging_in {
+                    return Task::none();
+                }
+                self.login_error = None;
+                let email = self.email.trim().to_string();
+                Task::perform(
+                    async move {
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        // The Touch ID prompt blocks, so keep it off the UI thread.
+                        std::thread::spawn(move || {
+                            let _ = tx.send(crate::credentials::load_with_touch_id(&email));
+                        });
+                        rx.await
+                            .unwrap_or_else(|_| Err("Touch ID was interrupted".to_string()))
+                    },
+                    Message::TouchIdResult,
+                )
+            }
+            Message::TouchIdResult(Ok(password)) => {
+                self.password = password;
+                self.update(Message::LoginSubmit)
+            }
+            Message::TouchIdResult(Err(error)) => {
+                self.login_error = Some(error);
                 Task::none()
             }
             Message::PasswordChanged(password) => {
@@ -96,6 +144,7 @@ impl LoginWindow {
                 let email = self.email.trim().to_string();
                 let password = self.password.clone();
                 self.password.clear();
+                self.pending_password = Some(password.clone());
 
                 let (tx, rx) = std_mpsc::channel::<Result<TwoFactorAction, String>>();
                 self.two_factor_tx = Some(tx);
@@ -122,6 +171,11 @@ impl LoginWindow {
             }
             Message::LoginSuccess(account) => {
                 self.login_error = None;
+                if let Some(password) = self.pending_password.take() {
+                    if let Err(e) = crate::credentials::save(account.email(), &password) {
+                        log::warn!("{e}");
+                    }
+                }
                 let path = crate::defaults::get_data_path().join("accounts.json");
 
                 if let Ok(mut store) = tokio::runtime::Runtime::new()
@@ -138,8 +192,15 @@ impl LoginWindow {
                     Task::none()
                 }
             }
+            Message::SecurityKeyPrompt => {
+                self.awaiting_security_key = true;
+                self.login_error = None;
+                Task::none()
+            }
             Message::LoginFailed(error) => {
                 self.is_logging_in = false;
+                self.awaiting_security_key = false;
+                self.pending_password = None;
                 if self.show_two_factor {
                     self.two_factor_error = Some(error);
                     self.login_error = None;
@@ -229,7 +290,33 @@ impl LoginWindow {
             }));
         }
 
+        if self.awaiting_security_key && self.is_logging_in {
+            content = content.push(
+                text("Your Apple ID uses security keys. Plug in one of your keys and touch it to finish signing in.")
+                    .size(14),
+            );
+        }
+
+        let touch_id_button = if self.has_saved_password && cfg!(target_os = "macos") {
+            Some(
+                button(text("Sign in with Touch ID"))
+                    .on_press_maybe(if self.is_logging_in {
+                        None
+                    } else {
+                        Some(Message::UseTouchId)
+                    })
+                    .style(appearance::s_button),
+            )
+        } else {
+            None
+        };
+
+        let mut leading = row![].spacing(appearance::THEME_PADDING);
+        if let Some(touch_id_button) = touch_id_button {
+            leading = leading.push(touch_id_button);
+        }
         let buttons = row![
+            leading,
             container(text("")).width(Fill),
             button(text(t!("cancel")))
                 .on_press(Message::LoginCancel)
@@ -356,6 +443,11 @@ impl LoginWindow {
                                 .iter()
                                 .map(|p| (p.id, p.last_two_digits.clone()))
                                 .collect();
+                            if request.method == TwoFactorMethod::SecurityKey {
+                                // Only a notice: the key is read right after this returns.
+                                let _ = bridge_tx.send(Message::SecurityKeyPrompt);
+                                return Ok(TwoFactorAction::SubmitCode(String::new()));
+                            }
                             let sms = request.method == TwoFactorMethod::Sms;
                             let _ = bridge_tx.send(Message::RequestTwoFactor { sms, phones });
 

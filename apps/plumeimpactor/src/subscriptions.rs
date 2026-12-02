@@ -308,9 +308,12 @@ pub(crate) async fn run_installation(
                     .set_configuration_path(crate::defaults::get_data_path()),
             )
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(crate::session_error_message)?;
 
-            let teams_response = session.qh_list_teams().await.map_err(|e| e.to_string())?;
+            let teams_response = session
+                .qh_list_teams()
+                .await
+                .map_err(crate::session_error_message)?;
 
             if teams_response.teams.is_empty() {
                 return Err("No teams available for this account".to_string());
@@ -573,9 +576,12 @@ pub(crate) async fn export_certificate(account: plume_store::GsaAccount) -> Resu
         AnisetteConfiguration::default().set_configuration_path(crate::defaults::get_data_path()),
     )
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::session_error_message)?;
 
-    let teams_response = session.qh_list_teams().await.map_err(|e| e.to_string())?;
+    let teams_response = session
+        .qh_list_teams()
+        .await
+        .map_err(crate::session_error_message)?;
 
     if teams_response.teams.is_empty() {
         return Err("No teams available for this account".to_string());
@@ -649,9 +655,12 @@ pub(crate) async fn fetch_teams(
         AnisetteConfiguration::default().set_configuration_path(crate::defaults::get_data_path()),
     )
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::session_error_message)?;
 
-    let teams_response = session.qh_list_teams().await.map_err(|e| e.to_string())?;
+    let teams_response = session
+        .qh_list_teams()
+        .await
+        .map_err(crate::session_error_message)?;
 
     Ok(teams_response
         .teams

@@ -516,10 +516,24 @@ impl Impactor {
                                 let mut emails: Vec<_> = store.accounts().keys().cloned().collect();
                                 emails.sort();
                                 if let Some(email) = emails.get(index) {
+                                    crate::credentials::delete(email);
                                     let _ = store.accounts_remove_sync(email);
                                 }
                             }
                             Task::none()
+                        }
+                        settings::Message::ResetAnisetteData => {
+                            // Saved sessions are bound to the Anisette identity
+                            // being deleted, and Apple rejects them with error
+                            // 1100 afterwards. Sign the accounts out so the user
+                            // is asked to sign in again instead.
+                            if let Some(store) = &mut self.account_store {
+                                let emails: Vec<_> = store.accounts().keys().cloned().collect();
+                                for email in emails {
+                                    let _ = store.accounts_remove_sync(&email);
+                                }
+                            }
+                            screen.update(msg).map(Message::SettingsScreen)
                         }
                         settings::Message::ExportP12 => {
                             if let Some(account) = self

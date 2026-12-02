@@ -191,9 +191,13 @@ impl AnisetteClient {
         let client_info = http_client
             .get(path)
             .send()
-            .await?
-            .json::<AnisetteClientInfo>()
             .await?;
+        let client_info: AnisetteClientInfo = decode_json(client_info, "client_info").await?;
+        let mut client_info = client_info;
+        if let Some(override_info) = client_info_override() {
+            debug!("Using client info override: {override_info}");
+            client_info.client_info = override_info;
+        }
         Ok(AnisetteClient { client_info, url })
     }
 
@@ -255,9 +259,8 @@ impl AnisetteClient {
             .post(path)
             .json(&body)
             .send()
-            .await?
-            .json::<AnisetteHeaders>()
             .await?;
+        let headers: AnisetteHeaders = decode_json(headers, "get_headers").await?;
         match headers {
             AnisetteHeaders::GetHeadersError { message } => {
                 if message.contains("-45061") {
@@ -375,17 +378,24 @@ impl AnisetteClient {
                         let text = resp.text().await?;
 
                         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
-                        let spim = protocol_val
+                        let start_response = protocol_val
                             .as_dictionary()
-                            .unwrap()
-                            .get("Response")
-                            .unwrap()
-                            .as_dictionary()
-                            .unwrap()
+                            .and_then(|d| d.get("Response"))
+                            .and_then(|r| r.as_dictionary())
+                            .ok_or_else(|| {
+                                AnisetteError::Anyhow(anyhow::anyhow!(
+                                    "Apple sent no provisioning response: {text}"
+                                ))
+                            })?;
+                        let spim = start_response
                             .get("spim")
-                            .unwrap()
-                            .as_string()
-                            .unwrap();
+                            .and_then(|s| s.as_string())
+                            .ok_or_else(|| {
+                                AnisetteError::Anyhow(anyhow::anyhow!(
+                                    "Apple refused to start provisioning: {}",
+                                    provisioning_status(start_response)
+                                ))
+                            })?;
 
                         debug!("GiveStartProvisioningData");
                         #[derive(Serialize)]
@@ -419,13 +429,22 @@ impl AnisetteClient {
                         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
                         let response = protocol_val
                             .as_dictionary()
-                            .unwrap()
-                            .get("Response")
-                            .unwrap()
-                            .as_dictionary()
-                            .unwrap();
+                            .and_then(|d| d.get("Response"))
+                            .and_then(|r| r.as_dictionary())
+                            .ok_or_else(|| {
+                                AnisetteError::Anyhow(anyhow::anyhow!(
+                                    "Apple sent no provisioning response: {text}"
+                                ))
+                            })?;
 
                         debug!("GiveEndProvisioningData");
+
+                        if response.get("ptm").is_none() || response.get("tk").is_none() {
+                            return Err(AnisetteError::Anyhow(anyhow::anyhow!(
+                                "Apple refused to provision this Anisette identity: {}",
+                                provisioning_status(response)
+                            )));
+                        }
 
                         #[derive(Serialize)]
                         struct EndProvisioning<'t> {
@@ -456,6 +475,89 @@ impl AnisetteClient {
 
         Ok(())
     }
+}
+
+/// Reads a JSON reply from the Anisette server. When it does not parse, the
+/// error names the endpoint, the HTTP status and the start of the raw reply,
+/// instead of reqwest's bare "error decoding response body".
+async fn decode_json<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    endpoint: &str,
+) -> Result<T, AnisetteError> {
+    let status = response.status();
+    let url = response.url().to_string();
+    let body = response.text().await?;
+    serde_json::from_str(&body).map_err(|e| {
+        let snippet: String = body.chars().take(500).collect();
+        AnisetteError::Anyhow(anyhow::anyhow!(
+            "Anisette server {endpoint} reply could not be read ({e}). URL: {url}, HTTP {status}, reply: {snippet}"
+        ))
+    })
+}
+
+/// Environment variable that replaces the client info the Anisette server
+/// reports. `windows` and `android` select the values Impactor 2.7.1 and
+/// 2.7.0 used; any other value is sent as is.
+pub const CLIENT_INFO_ENV: &str = "PLUME_ANISETTE_CLIENT_INFO";
+
+fn client_info_override() -> Option<String> {
+    let value = std::env::var(CLIENT_INFO_ENV).ok()?;
+    let value = value.trim();
+    Some(match value.to_ascii_lowercase().as_str() {
+        "" => return None,
+        "windows" => {
+            "<PC> <Windows;6.2(0,0);9200> <com.apple.AuthKit/1 (com.apple.iTunes/12.12.4.1)>"
+                .to_string()
+        }
+        "android" => {
+            "<Pixel 7> <Android;14;UQ1A.240205.002> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+                .to_string()
+        }
+        _ => value.to_string(),
+    })
+}
+
+/// Apple's error code and message from a provisioning response, if any.
+fn provisioning_status(response: &Dictionary) -> String {
+    let status = response
+        .get("Status")
+        .and_then(|s| s.as_dictionary())
+        .unwrap_or(response);
+    let code = status
+        .get("ec")
+        .and_then(|v| v.as_signed_integer())
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let message = status
+        .get("em")
+        .and_then(|v| v.as_string())
+        .unwrap_or("no message");
+    format!("{code} {message}")
+}
+
+/// `state.plist` for the default server, `state-<host>.plist` for any other.
+pub fn state_file_name(server_url: &str) -> String {
+    let normalized = server_url.trim().trim_end_matches('/');
+    // An identity is provisioned with a given client info, so an override
+    // gets its own file too.
+    let client_tag = match std::env::var(CLIENT_INFO_ENV) {
+        Ok(v) if !v.trim().is_empty() => match v.trim().to_ascii_lowercase().as_str() {
+            preset @ ("windows" | "android") => format!("-{preset}"),
+            _ => "-custom".to_string(),
+        },
+        _ => String::new(),
+    };
+    if normalized == crate::DEFAULT_ANISETTE_URL_V3 && client_tag.is_empty() {
+        return "state.plist".to_string();
+    }
+    let host: String = normalized
+        .split("://")
+        .last()
+        .unwrap_or(normalized)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    format!("state-{host}{client_tag}.plist")
 }
 
 pub struct RemoteAnisetteProviderV3 {
@@ -495,7 +597,10 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
 
         fs::create_dir_all(&self.configuration_path)?;
 
-        let config_path = self.configuration_path.join("state.plist");
+        // The provisioned identity belongs to the server that provisioned it,
+        // so a non-default server gets its own state file instead of reusing
+        // (and breaking) the default one.
+        let config_path = self.configuration_path.join(state_file_name(&self.client_url));
         if self.state.is_none() {
             self.state = Some(if let Ok(text) = plist::from_file(&config_path) {
                 text

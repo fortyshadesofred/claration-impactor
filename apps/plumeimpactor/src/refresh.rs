@@ -177,12 +177,17 @@ impl RefreshDaemon {
             AnisetteConfiguration::default().set_configuration_path(get_data_path()),
         )
         .await
-        .map_err(|e| format!("Failed to create session: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "Failed to create session: {}",
+                crate::session_error_message(e)
+            )
+        })?;
 
         let teams_response = session
             .qh_list_teams()
             .await
-            .map_err(|e| format!("Failed to list teams: {}", e))?;
+            .map_err(|e| format!("Failed to list teams: {}", crate::session_error_message(e)))?;
 
         if teams_response.teams.is_empty() {
             return Err("No teams available for this account".to_string());

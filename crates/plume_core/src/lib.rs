@@ -91,3 +91,21 @@ pub fn client() -> Result<reqwest::Client, Error> {
 
     Ok(client)
 }
+
+/// Result code the developer services return when the GrandSlam token in
+/// `X-Apple-GS-Token` is no longer accepted ("Your session has expired").
+pub const SESSION_EXPIRED_RESULT_CODE: i64 = 1100;
+
+impl Error {
+    /// True when Apple rejected the stored Xcode token (result code 1100).
+    ///
+    /// The token is tied to the Anisette identity it was issued under, so it
+    /// stops working when it expires, when the Anisette state is reset, or
+    /// when the Anisette server changes. The only fix is to sign in again.
+    pub fn is_session_expired(&self) -> bool {
+        matches!(
+            self,
+            Error::DeveloperApi { result_code, .. } if *result_code == SESSION_EXPIRED_RESULT_CODE
+        )
+    }
+}

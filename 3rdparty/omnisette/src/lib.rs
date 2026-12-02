@@ -59,6 +59,10 @@ pub const DEFAULT_ANISETTE_URL: &str = "https://ani.f1sh.me/";
 
 pub const DEFAULT_ANISETTE_URL_V3: &str = "https://mac-ani.jkcoxson.com";
 
+/// Environment variable that overrides the Anisette v3 server, for example
+/// `PLUME_ANISETTE_URL=https://ani.sidestore.app`.
+pub const ANISETTE_URL_V3_ENV: &str = "PLUME_ANISETTE_URL";
+
 #[derive(Clone, Debug)]
 pub struct AnisetteConfiguration {
     anisette_url: String,
@@ -77,7 +81,11 @@ impl AnisetteConfiguration {
     pub fn new() -> AnisetteConfiguration {
         AnisetteConfiguration {
             anisette_url: DEFAULT_ANISETTE_URL.to_string(),
-            anisette_url_v3: DEFAULT_ANISETTE_URL_V3.to_string(),
+            anisette_url_v3: std::env::var(ANISETTE_URL_V3_ENV)
+                .ok()
+                .map(|url| url.trim().trim_end_matches('/').to_string())
+                .filter(|url| !url.is_empty())
+                .unwrap_or_else(|| DEFAULT_ANISETTE_URL_V3.to_string()),
             configuration_path: PathBuf::new(),
             macos_serial: "0".to_string(),
         }
@@ -85,6 +93,15 @@ impl AnisetteConfiguration {
 
     pub fn anisette_url(&self) -> &String {
         &self.anisette_url
+    }
+
+    pub fn anisette_url_v3(&self) -> &String {
+        &self.anisette_url_v3
+    }
+
+    pub fn set_anisette_url_v3(mut self, anisette_url_v3: String) -> AnisetteConfiguration {
+        self.anisette_url_v3 = anisette_url_v3;
+        self
     }
 
     pub fn configuration_path(&self) -> &PathBuf {
